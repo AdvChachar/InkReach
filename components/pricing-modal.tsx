@@ -1,44 +1,14 @@
 'use client';
 
-import { useState } from "react";
 import { APP_CONFIG } from "@/config/client";
 
 interface Props {
   open: boolean;
   onClose: () => void;
-  onUnlock: (key: string) => void;
 }
 
-export function PricingModal({ open, onClose, onUnlock }: Props) {
-  const [key, setKey] = useState("");
-  const [checking, setChecking] = useState(false);
-  const [error, setError] = useState("");
-  const [showKeyInput, setShowKeyInput] = useState(false);
-
+export function PricingModal({ open, onClose }: Props) {
   if (!open) return null;
-
-  const handleUnlock = async () => {
-    if (!key.trim()) return;
-    setChecking(true);
-    setError("");
-    try {
-      const res = await fetch("/api/validate-key", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key: key.trim() }),
-      });
-      const data = await res.json();
-      if (data.valid) {
-        onUnlock(key.trim());
-        onClose();
-      } else {
-        setError(data.error || "Invalid key");
-      }
-    } catch {
-      setError("Connection failed");
-    }
-    setChecking(false);
-  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" onClick={onClose}>
@@ -62,47 +32,24 @@ export function PricingModal({ open, onClose, onUnlock }: Props) {
           </ul>
         </div>
 
-        {showKeyInput ? (
-          <div className="space-y-3">
-            <p className="text-xs text-foreground text-center">Enter your license key to unlock</p>
-            <div className="flex gap-2">
-              <input
-                value={key}
-                onChange={(e) => setKey(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") handleUnlock(); }}
-                placeholder="License key"
-                className="flex-1 bg-dark text-foreground border border-border-subtle rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent focus:border-accent placeholder:text-muted"
-              />
-              <button
-                onClick={handleUnlock}
-                disabled={checking || !key.trim()}
-                className="bg-accent text-white font-semibold rounded-lg px-4 py-2 text-sm transition-all hover:bg-accent/90 active:scale-[0.98] disabled:opacity-40"
-              >
-                {checking ? "..." : "Unlock"}
-              </button>
-            </div>
-            {error && <p className="text-xs text-red-400">{error}</p>}
-            <button onClick={() => setShowKeyInput(false)} className="text-xs text-muted hover:text-accent">
-              ← Back to subscribe
-            </button>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {APP_CONFIG.checkoutUrl && (
-              <a
-                href={APP_CONFIG.checkoutUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="block w-full bg-accent text-white font-semibold rounded-lg px-4 py-3 text-center text-sm transition-all hover:bg-accent/90 active:scale-[0.98]"
-              >
-                Subscribe ${APP_CONFIG.subscriptionPrice}/month
-              </a>
-            )}
-            <button onClick={() => setShowKeyInput(true)} className="block w-full text-xs text-muted hover:text-accent text-center">
-              Already have a license key? Enter it here
-            </button>
-          </div>
-        )}
+        <div className="space-y-3">
+          {APP_CONFIG.checkoutUrl && (
+            <a
+              href={APP_CONFIG.checkoutUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="block w-full bg-accent text-white font-semibold rounded-lg px-4 py-3 text-center text-sm transition-all hover:bg-accent/90 active:scale-[0.98]"
+            >
+              Subscribe ${APP_CONFIG.subscriptionPrice}/month
+            </a>
+          )}
+          <p className="text-xs text-foreground text-center">
+            After paying, sign in with the email used at checkout. Pro access is applied automatically once payment is confirmed.
+          </p>
+          <button onClick={onClose} className="block w-full text-xs text-muted hover:text-accent text-center">
+            Close
+          </button>
+        </div>
 
         <p className="text-xs text-foreground text-center mt-4">
           Contact <span className="text-muted">Softlancer</span> to purchase a license

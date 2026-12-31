@@ -17,22 +17,36 @@ CREATE TABLE IF NOT EXISTS profiles (
 
 ALTER TABLE profiles ENABLE ROW LEVEL SECURITY;
 
+-- Clients may read their own profile and edit only name / avatar_url.
+-- Entitlement columns (is_admin, subscription_status, pro_expires_at,
+-- subscription_id, daily_gen_count, last_gen_date) are server-managed only.
+REVOKE ALL ON TABLE profiles FROM anon, authenticated;
+GRANT SELECT ON TABLE profiles TO authenticated;
+GRANT UPDATE (name, avatar_url) ON TABLE profiles TO authenticated;
+
 DROP POLICY IF EXISTS "Users can read own profile" ON profiles;
 CREATE POLICY "Users can read own profile"
   ON profiles FOR SELECT
-  USING (auth.uid() = id);
+  TO authenticated
+  USING ((select auth.uid()) = id);
 
 DROP POLICY IF EXISTS "Users can update own profile" ON profiles;
 CREATE POLICY "Users can update own profile"
   ON profiles FOR UPDATE
-  USING (auth.uid() = id);
+  TO authenticated
+  USING ((select auth.uid()) = id)
+  WITH CHECK ((select auth.uid()) = id);
 
 -- Auto-create profile on signup
 CREATE OR REPLACE FUNCTION handle_new_user()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
 BEGIN
   BEGIN
-    INSERT INTO profiles (id, email, name)
+    INSERT INTO public.profiles (id, email, name)
     VALUES (
       NEW.id,
       NEW.email,
@@ -41,18 +55,73 @@ BEGIN
         NEW.raw_user_meta_data->>'name',
         SPLIT_PART(NEW.email, '@', 1)
       )
-    );
+    )
+    ON CONFLICT (id) DO NOTHING;
   EXCEPTION WHEN OTHERS THEN
     RAISE WARNING 'handle_new_user failed for %: %', NEW.id, SQLERRM;
   END;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$;
+
+REVOKE ALL ON FUNCTION handle_new_user() FROM PUBLIC, anon, authenticated;
 
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users
   FOR EACH ROW EXECUTE FUNCTION handle_new_user();
+
+-- Atomic daily generation quota. Callable only by the server (service_role).
+CREATE OR REPLACE FUNCTION public.consume_generation(
+  p_user_id UUID,
+  p_pro_max INTEGER DEFAULT 100,
+  p_free_max INTEGER DEFAULT 20
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_profile public.profiles%rowtype;
+  v_today DATE := (now() AT TIME ZONE 'utc')::DATE;
+  v_is_pro BOOLEAN;
+  v_max INTEGER;
+  v_count INTEGER;
+BEGIN
+  SELECT * INTO v_profile FROM public.profiles WHERE id = p_user_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('allowed', false, 'remaining', 0, 'error', 'Profile not found. Please sign out and sign in again.');
+  END IF;
+
+  v_is_pro := v_profile.subscription_status = 'pro'
+    AND (v_profile.pro_expires_at IS NULL OR v_profile.pro_expires_at > now());
+  v_max := CASE WHEN v_is_pro THEN greatest(p_pro_max, 1) ELSE greatest(p_free_max, 1) END;
+
+  IF v_profile.last_gen_date IS DISTINCT FROM v_today THEN
+    UPDATE public.profiles SET daily_gen_count = 1, last_gen_date = v_today WHERE id = p_user_id;
+    RETURN jsonb_build_object('allowed', true, 'remaining', v_max - 1);
+  END IF;
+
+  v_count := COALESCE(v_profile.daily_gen_count, 0);
+  IF v_count >= v_max THEN
+    RETURN jsonb_build_object(
+      'allowed', false,
+      'remaining', 0,
+      'error', CASE
+        WHEN v_is_pro THEN format('Daily generation limit reached (%s/day). Resets at midnight UTC.', v_max)
+        ELSE format('Free tier limit reached (%s/day). Upgrade to Pro for %s/day.', v_max, p_pro_max)
+      END
+    );
+  END IF;
+
+  UPDATE public.profiles SET daily_gen_count = v_count + 1 WHERE id = p_user_id;
+  RETURN jsonb_build_object('allowed', true, 'remaining', v_max - v_count - 1);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.consume_generation(UUID, INTEGER, INTEGER) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.consume_generation(UUID, INTEGER, INTEGER) TO service_role;
 
 -- 2. Books
 CREATE TABLE IF NOT EXISTS books (

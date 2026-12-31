@@ -2,7 +2,8 @@
 
 import { useState, useCallback, useEffect } from "react";
 import { APP_CONFIG } from "@/config/client";
-import { BookProvider } from "@/context/book-context";
+import { BookProvider, useBook } from "@/context/book-context";
+import { createClient } from "@/lib/supabase";
 import { useTheme } from "@/context/theme-context";
 import { Sidebar } from "@/components/sidebar";
 import { TikTokHooks } from "@/components/tabs/tiktok-hooks";
@@ -65,25 +66,42 @@ function DashboardInner() {
   const [activeTab, setActiveTab] = useState<TabId>("hooks");
   const [showPricing, setShowPricing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [unlocked, setUnlocked] = useState(() => {
-    if (typeof window !== "undefined") {
-      return localStorage.getItem("inkreach_unlocked") === "true";
+  const { user } = useBook();
+  const [isPro, setIsPro] = useState(false);
+
+  // Pro access is decided by the server-side entitlement on the profile row,
+  // never by a localStorage flag the user can set themselves.
+  useEffect(() => {
+    let cancelled = false;
+    if (!user) {
+      setIsPro(false);
+      return;
     }
-    return false;
-  });
+    const supabase = createClient();
+    supabase
+      .from("profiles")
+      .select("subscription_status, pro_expires_at")
+      .eq("id", user.id)
+      .single()
+      .then(({ data }) => {
+        if (cancelled) return;
+        const active =
+          data?.subscription_status === "pro" &&
+          (!data.pro_expires_at || new Date(data.pro_expires_at) > new Date());
+        setIsPro(active);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, showPricing]);
 
   const handleTabClick = useCallback((id: TabId) => {
-    if (PAID_TABS.has(id) && !unlocked) {
+    if (PAID_TABS.has(id) && !isPro) {
       setShowPricing(true);
     } else {
       setActiveTab(id);
     }
-  }, [unlocked]);
-
-  const handleUnlock = useCallback(() => {
-    setUnlocked(true);
-    localStorage.setItem("inkreach_unlocked", "true");
-  }, []);
+  }, [isPro]);
 
   useEffect(() => {
     const forceWizard = typeof window !== "undefined" && sessionStorage.getItem("inkreach_show_wizard") === "true";
@@ -98,26 +116,6 @@ function DashboardInner() {
     window.addEventListener("inkreach-show-wizard", handler);
     return () => window.removeEventListener("inkreach-show-wizard", handler);
   }, []);
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const licenseKey = params.get("license_key");
-    if (licenseKey) {
-      fetch("/api/validate-key", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key: licenseKey }),
-      })
-        .then((r) => r.json())
-        .then((data) => {
-          if (data.valid) {
-            handleUnlock();
-          }
-        })
-        .catch(() => {});
-      window.history.replaceState({}, "", window.location.pathname);
-    }
-  }, [handleUnlock]);
 
   useEffect(() => {
     trackEvent("generate_hooks", "", { tab: activeTab });
@@ -188,13 +186,13 @@ function DashboardInner() {
             return (
               <button key={tab.id} onClick={() => handleTabClick(tab.id)}
                 className={`relative flex items-center gap-1.5 px-2.5 py-2.5 text-xs sm:text-sm font-medium transition-all rounded-lg ${
-                  activeTab === tab.id && (!isPaid || unlocked)
+                  activeTab === tab.id && (!isPaid || isPro)
                     ? "text-white bg-accent"
                     : "text-muted bg-card border border-border-subtle hover:text-accent hover:border-accent"
                 }`}>
                 {Icon && <Icon className="w-3.5 h-3.5 shrink-0" />}
                 <span>{tab.label}</span>
-                {isPaid && !unlocked && (
+                {isPaid && !isPro && (
                   <span className="ml-auto text-[10px] uppercase tracking-wider bg-accent text-white px-1.5 py-0.5 rounded font-bold">Pro</span>
                 )}
               </button>
@@ -202,7 +200,7 @@ function DashboardInner() {
           })}
         </div>
 
-        <PricingModal open={showPricing} onClose={() => setShowPricing(false)} onUnlock={handleUnlock} />
+        <PricingModal open={showPricing} onClose={() => setShowPricing(false)} />
 
         {activeTab === "hooks" && <TikTokHooks />}
         {activeTab === "email" && <EmailSequence />}

@@ -1,31 +1,7 @@
-import { createServerClient } from "@supabase/ssr";
-import { cookies } from "next/headers";
+import { createServerSupabase } from "@/lib/supabase-server";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { isActivePro } from "@/lib/check-subscription";
 import { createChatCompletion } from "@/lib/groq";
-
-async function getUserStatus() {
-  const cookieStore = await cookies();
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    {
-      cookies: {
-        getAll() {
-          return cookieStore.getAll();
-        },
-        setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value, options }) =>
-            cookieStore.set(name, value, options)
-          );
-        },
-      },
-    }
-  );
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return { isPro: false, userId: null };
-  const { data: profile } = await supabase.from("profiles").select("subscription_status").eq("id", user.id).single();
-  return { isPro: profile?.subscription_status === "pro", userId: user.id };
-}
 
 const PROMPTS: Record<string, (analysis: any) => string> = {
   hooks: (a) => `You are an elite BookTok content strategist. Generate 5 TikTok/Reel video concepts based on this book analysis.
@@ -107,17 +83,33 @@ const PAID_TYPES = new Set(["social", "video", "ad"]);
 
 export async function POST(req: Request) {
   try {
-    const { analysis, types } = await req.json();
-    if (!analysis) return Response.json({ error: "Analysis data required" }, { status: 400 });
-
-    const { isPro, userId } = await getUserStatus();
-    if (userId) {
-      const rate = await checkRateLimit(userId);
-      if (!rate.allowed) {
-        return Response.json({ error: rate.error }, { status: 429 });
-      }
+    const supabase = await createServerSupabase(req);
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      return Response.json({ error: "Unauthorized. Please sign in." }, { status: 401 });
     }
-    let toGenerate: string[] = types || Object.keys(PROMPTS);
+
+    const { analysis, types } = await req.json();
+    if (!analysis || typeof analysis !== "object") {
+      return Response.json({ error: "Analysis data required" }, { status: 400 });
+    }
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("subscription_status, pro_expires_at")
+      .eq("id", user.id)
+      .single();
+    const isPro = isActivePro(profile);
+
+    const rate = await checkRateLimit(user.id);
+    if (!rate.allowed) {
+      return Response.json({ error: rate.error }, { status: 429 });
+    }
+
+    const requested: string[] = Array.isArray(types)
+      ? types.filter((t: unknown): t is string => typeof t === "string")
+      : Object.keys(PROMPTS);
+    let toGenerate: string[] = requested.filter((t) => Boolean(PROMPTS[t]));
 
     if (!isPro) {
       toGenerate = toGenerate.filter((t) => !PAID_TYPES.has(t));
